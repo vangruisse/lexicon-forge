@@ -1,12 +1,22 @@
-// LEXICON FORGE — game logic and rendering (plain DOM, no libraries).
+// LEXICON FORGE — game logic and rendering, v2 (plain DOM, no libraries).
 // Flow: how-to screen -> 3 rounds of forging -> victory screen.
+// Mechanics: fuse two tiles into a real compound word (72 in the dictionary,
+// 4 of them CHAINS whose ingredient is itself a forged compound) + HEAT:
+// every valid fusion adds heat; heat decays over time; at 90+ the forge is
+// OVERHEATED — the next fusion scores double, but a wrong fusion while
+// overheated costs -20 s instead of -10 s and blows the heat out.
 // Screenshots: open with ?shot=start | play | atlas | end for a fixed demo state.
-import { ROUNDS, fuse, roundFusions, totalFusions, rankFor } from './words.js';
+import { ROUNDS, fuse, roundFusions, totalFusions, allResults, rankFor } from './words.js';
 
 const $ = (sel) => document.querySelector(sel);
 const ROUND_SECONDS = 120;
 const FUSION_POINTS = 100;
+const CHAIN_BONUS = 50;
 const HINT_COST = 50;
+const HEAT_PER_FUSION = 25;
+const HEAT_PER_CHAIN = 35;
+const HEAT_DECAY_PER_SECOND = 2;
+const HEAT_OVERHEAT_AT = 90;
 
 const state = {
   screen: 'howto', // howto | play | atlas | end
@@ -22,14 +32,21 @@ const state = {
   selected: [], // up to 2 tile names waiting in the forge
   log: [], // recent events, newest first
   hint: '',
+  heat: 0, // 0..100 — rises on valid fusions, decays each second
+  maxHeat: 0,
+  chains: 0, // chained fusions forged this game
+  roundWon: false,
+  allDone: false,
 };
+
+const RESULTS = allResults();
 
 function round() {
   return ROUNDS[state.roundIndex];
 }
 
 function roundTiles() {
-  return [...round().tiles, ...(round().extraTiles ?? [])];
+  return [...round().tiles];
 }
 
 function startRound(i) {
@@ -40,6 +57,9 @@ function startRound(i) {
   state.secondsLeft = ROUND_SECONDS;
   state.combo = 0;
   state.hint = '';
+  state.heat = 0;
+  state.roundWon = false;
+  state.allDone = false;
   state.log = [`${round().name} — forge the 5 Master Words!`];
   state.screen = 'play';
   startTimer();
@@ -50,6 +70,7 @@ function startTimer() {
   clearInterval(state.timer);
   state.timer = setInterval(() => {
     state.secondsLeft -= 1;
+    state.heat = Math.max(0, state.heat - HEAT_DECAY_PER_SECOND);
     if (state.secondsLeft <= 0) {
       state.secondsLeft = 0;
       endRound(false);
@@ -60,6 +81,10 @@ function startTimer() {
 
 function mastersDone() {
   return round().masters.filter((m) => state.forged.includes(m)).length;
+}
+
+function overheated() {
+  return state.heat >= HEAT_OVERHEAT_AT;
 }
 
 function endRound(won) {
@@ -87,10 +112,22 @@ function tryForge() {
   const [a, b] = state.selected;
   const result = fuse(a, b);
   if (result) {
+    const isChain = RESULTS.has(a) || RESULTS.has(b);
+    const wasOverheated = overheated();
     state.combo += 1;
     state.bestCombo = Math.max(state.bestCombo, state.combo);
-    const points = FUSION_POINTS * state.combo;
+    let points = FUSION_POINTS * state.combo;
+    if (isChain) {
+      points += CHAIN_BONUS;
+      state.chains += 1;
+    }
+    if (wasOverheated) points *= 2;
     state.score += points;
+    // Heat: valid fusion stokes the forge; an overheated fusion spends it.
+    state.heat = wasOverheated
+      ? 60
+      : Math.min(100, state.heat + (isChain ? HEAT_PER_CHAIN : HEAT_PER_FUSION));
+    state.maxHeat = Math.max(state.maxHeat, state.heat);
     // Consume the two tiles, add the forged word to the tray.
     state.tray = state.tray.filter((t) => t !== a && t !== b);
     if (!state.tray.includes(result)) state.tray.push(result);
@@ -98,7 +135,7 @@ function tryForge() {
     state.discovered.add(result);
     const master = round().masters.includes(result);
     state.log.unshift(
-      `${a} + ${b} = ${result}  +${points} pts${master ? '  ★ MASTER WORD!' : ''}`,
+      `${a} + ${b} = ${result}  +${points} pts${isChain ? '  ⛓ CHAIN!' : ''}${wasOverheated ? '  🔥 OVERHEAT ×2!' : ''}${master ? '  ★ MASTER WORD!' : ''}`,
     );
     blip(master ? 880 : 660);
     if (mastersDone() === round().masters.length) {
@@ -107,8 +144,15 @@ function tryForge() {
     }
   } else {
     state.combo = 0;
-    state.secondsLeft = Math.max(0, state.secondsLeft - 10);
-    state.log.unshift(`${a} + ${b} — no such word! The forge cools (−10 s).`);
+    if (overheated()) {
+      state.secondsLeft = Math.max(0, state.secondsLeft - 20);
+      state.heat = 0;
+      state.log.unshift(`${a} + ${b} — no such word! The OVERHEATED forge blows out (−20 s).`);
+    } else {
+      state.secondsLeft = Math.max(0, state.secondsLeft - 10);
+      state.heat = Math.max(0, state.heat - 20);
+      state.log.unshift(`${a} + ${b} — no such word! The forge cools (−10 s).`);
+    }
     blip(160);
     document.querySelector('.forge').classList.add('shake');
     setTimeout(() => document.querySelector('.forge')?.classList.remove('shake'), 500);
@@ -123,8 +167,10 @@ function useHint() {
     render();
     return;
   }
+  // Only suggest fusions whose ingredients the player actually holds.
   const remaining = roundFusions(round()).filter(
-    ([, , res]) => !state.forged.includes(res),
+    ([a, b, res]) =>
+      !state.forged.includes(res) && state.tray.includes(a) && state.tray.includes(b),
   );
   const useful = remaining.filter(([, , res]) => round().masters.includes(res));
   const pick = (useful[0] ?? remaining[0]);
@@ -176,6 +222,11 @@ function tileButton(name, i) {
   return b;
 }
 
+function heatBar() {
+  const filled = Math.round(state.heat / 10);
+  return '█'.repeat(filled) + '░'.repeat(10 - filled);
+}
+
 function renderHud() {
   const r = round();
   $('#hud-round').textContent = r.name;
@@ -184,6 +235,9 @@ function renderHud() {
   $('#hud-combo').textContent = state.combo > 1 ? `COMBO ×${state.combo}` : 'COMBO —';
   $('#hud-masters').textContent = `MASTER WORDS ${mastersDone()}/5`;
   $('#hud-found').textContent = `DISCOVERED ${state.discovered.size}/${totalFusions()}`;
+  const heatEl = $('#hud-heat');
+  heatEl.textContent = `🔥 HEAT ${heatBar()} ${state.heat}${overheated() ? ' OVERHEATED!' : ''}`;
+  heatEl.classList.toggle('hot', overheated());
 }
 
 function render() {
@@ -200,7 +254,7 @@ function renderHowto(main) {
   const el = document.createElement('div');
   el.className = 'howto';
   el.innerHTML = `
-    <p class="kicker">A WORD-FORGING GAME · 3 ROUNDS · 23 COMPOUND WORDS</p>
+    <p class="kicker">A WORD-FORGING GAME · 3 ROUNDS · 72 COMPOUND WORDS · 4 CHAINS</p>
     <h1>LEXICON<br>FORGE</h1>
     <p class="tagline">Two words go in. One stronger word comes out.</p>
     <div class="demo-fusion">
@@ -211,11 +265,13 @@ function renderHowto(main) {
     <div class="rules">
       <p><b>HOW TO PLAY</b> — Click two tiles to fuse them in the Forge. A real compound word scores points and becomes a new tile: forge it again to reach the Master Words.</p>
       <p><b>MASTER WORDS</b> — Each round lists 5 Master Words. Forge all 5 before the 2:00 timer runs out.</p>
+      <p><b>CHAINS ⛓</b> — Some forged words are ingredients themselves: BUTTERFLY + FISH = BUTTERFLYFISH, SUNBURN + PROOF = SUNBURNPROOF. Chains score +50 bonus.</p>
+      <p><b>HEAT 🔥</b> — Every valid fusion stokes the forge (+25 heat, chains +35). At 90+ heat the forge is OVERHEATED: the next fusion scores DOUBLE — but a wrong fusion while overheated costs −20 s and blows the heat out. Heat cools 2 per second.</p>
       <p><b>COMBO</b> — Valid fusions in a row multiply your points (×2, ×3…). A wrong fusion cools the forge: −10 seconds.</p>
       <p><b>CONTROLS</b> — Mouse: click tiles, or drag them into the Forge. Keyboard: 1–9 select a tile · Enter fuses · H hint (−50 pts) · R restart · A atlas.</p>
     </div>
     <button class="big-btn" id="start-btn">⚒ ENTER THE FORGE</button>
-    <p class="foot">23 compounds to discover · SUN+FLOWER, FIRE+FLY, BOOK+WORM, STAR+SHIP…</p>`;
+    <p class="foot">72 compounds to discover · SUN+FLOWER, FIRE+FLY, BOOK+WORM, STAR+SHIP… · 4 chains · heat to 90+ for ×2</p>`;
   main.appendChild(el);
   $('#start-btn').onclick = () => startRound(0);
 }
@@ -224,13 +280,24 @@ function renderPlay(main) {
   const r = round();
   const wrap = document.createElement('div');
   wrap.className = 'play';
+  const nextMaster = r.masters.find((m) => !state.forged.includes(m));
+  const chainHint = state.forged.includes('BUTTERFLY')
+    ? '⛓ CHAIN OPEN: BUTTERFLY + FISH → BUTTERFLYFISH'
+    : state.forged.includes('SUNBURN')
+      ? '⛓ CHAIN OPEN: SUNBURN + PROOF → SUNBURNPROOF'
+      : state.forged.includes('RAINBOW')
+        ? '⛓ CHAIN OPEN: RAINBOW + WEED → RAINBOWWEED'
+        : state.forged.includes('LIGHTHOUSE')
+          ? '⛓ CHAIN OPEN: LIGHTHOUSE + MAN → LIGHTHOUSEMAN'
+          : '⛓ CHAINS: forge BUTTERFLY, SUNBURN, RAINBOW or LIGHTHOUSE, then fuse it again';
   wrap.innerHTML = `
     <div class="masters">
       <b>MASTER WORDS — ${r.theme.toUpperCase()}</b>
       ${r.masters.map((m) => `<span class="master ${state.forged.includes(m) ? 'done' : ''}">${state.forged.includes(m) ? '★ ' : '☆ '}${m}</span>`).join('')}
     </div>
-    <div class="forge">
-      <div class="forge-title">⚒ THE FORGE</div>
+    <div class="forge ${overheated() ? 'overheated' : ''}">
+      <div class="forge-title">⚒ THE FORGE ${overheated() ? '· 🔥 OVERHEATED — NEXT FUSION ×2!' : ''}</div>
+      <div class="heat-track"><div class="heat-fill" style="width:${state.heat}%"></div><span class="heat-label">HEAT ${state.heat}/100</span></div>
       <div class="slots">
         <div class="slot">${state.selected[0] ?? '—'}</div>
         <div class="slot-plus">+</div>
@@ -238,7 +305,7 @@ function renderPlay(main) {
         <div class="slot-arrow">➜</div>
         <div class="slot result">?</div>
       </div>
-      <p class="forge-note">Click two tiles to fuse them. Wrong fusion: −10 s.</p>
+      <p class="forge-note">Click two tiles to fuse them. Wrong fusion: −10 s${overheated() ? ' · −20 s while OVERHEATED' : ''}.</p>
     </div>
     <div class="tray-label">YOUR TILES — ${state.tray.length}</div>
     <div class="tray"></div>
@@ -250,6 +317,10 @@ function renderPlay(main) {
         <button id="restart-btn">↻ RESTART</button>
       </div>
       ${state.hint ? `<p class="hint">${state.hint}</p>` : ''}
+    </div>
+    <div class="bottom-strip">
+      <div class="found-tray"><b>FORGED THIS ROUND</b> ${state.forged.length ? state.forged.map((w) => `<span class="chip">${w}</span>`).join('') : '<span class="chip none">— nothing yet —</span>'}</div>
+      <div class="next-master"><b>UP NEXT</b> ${nextMaster ? `★ ${nextMaster}` : 'all Master Words forged!'} · ${chainHint}</div>
     </div>`;
   main.appendChild(wrap);
   const tray = wrap.querySelector('.tray');
@@ -262,17 +333,18 @@ function renderPlay(main) {
 function renderAtlas(main) {
   const el = document.createElement('div');
   el.className = 'atlas';
-  let html = `<p class="kicker">THE RECIPE ATLAS — EVERY COMPOUND IN THE FORGE</p><h2>📖 ATLAS OF FUSIONS</h2>`;
+  let html = `<p class="kicker">THE RECIPE ATLAS — EVERY COMPOUND IN THE FORGE · 72 FUSIONS · 4 CHAINS ⛓</p><h2>📖 ATLAS OF FUSIONS</h2>`;
   for (const r of ROUNDS) {
-    html += `<h3>${r.name}</h3><div class="atlas-grid">`;
+    html += `<h3>${r.name} — ${Object.keys(r.fusions).length} fusions</h3><div class="atlas-grid">`;
     for (const [a, b, res] of roundFusions(r)) {
       const found = state.discovered.has(res);
       const master = r.masters.includes(res);
-      html += `<div class="recipe ${found ? 'found' : ''}">${found ? `${a} + ${b} = <b>${res}</b>${master ? ' ★' : ''}` : `${a} + ${b} = <b>???</b>${master ? ' ★' : ''}`}</div>`;
+      const chain = RESULTS.has(a) || RESULTS.has(b);
+      html += `<div class="recipe ${found ? 'found' : ''}">${found ? `${a} + ${b} = <b>${res}</b>${chain ? ' ⛓' : ''}${master ? ' ★' : ''}` : `${a} + ${b} = <b>???</b>${chain ? ' ⛓' : ''}${master ? ' ★' : ''}`}</div>`;
     }
     html += `</div>`;
   }
-  html += `<p class="foot">Discovered ${state.discovered.size}/${totalFusions()} compounds · ★ = Master Word</p>
+  html += `<p class="foot">Discovered ${state.discovered.size}/${totalFusions()} compounds · ★ = Master Word · ⛓ = chain fusion (ingredient is a forged word)</p>
     <button class="big-btn" id="back-btn">← BACK TO THE FORGE</button>`;
   el.innerHTML = html;
   main.appendChild(el);
@@ -291,14 +363,18 @@ function renderEnd(main) {
       <div><b>${mastersDone()}/5</b><span>MASTER WORDS</span></div>
       <div><b>${state.discovered.size}/${totalFusions()}</b><span>COMPOUNDS FOUND</span></div>
       <div><b>×${state.bestCombo}</b><span>BEST COMBO</span></div>
+      <div><b>${state.maxHeat}</b><span>PEAK HEAT</span></div>
+      <div><b>${state.chains}</b><span>CHAINS ⛓</span></div>
     </div>
     <p class="rank">YOUR RANK: <b>${rankFor(state.score)}</b></p>
     <p class="foot">Forged this round: ${state.forged.join(', ') || '—'}</p>
+    <div class="found-tray end-tray"><b>ALL COMPOUNDS FOUND SO FAR</b> ${[...state.discovered].length ? [...state.discovered].map((w) => `<span class="chip">${w}</span>`).join('') : '<span class="chip none">— nothing yet —</span>'}</div>
+    <p class="foot">${totalFusions() - state.discovered.size} compounds still hidden in the Atlas — forge again to find them all.</p>
     <button class="big-btn" id="next-btn">${state.allDone ? '⚒ FORGE AGAIN' : state.roundWon ? 'NEXT ROUND ➜' : '↻ TRY AGAIN'}</button>
     <button class="ghost-btn" id="atlas2-btn">📖 VIEW ATLAS</button>`;
   main.appendChild(el);
   $('#next-btn').onclick = () => {
-    if (state.allDone) { state.score = 0; state.discovered = new Set(); state.bestCombo = 0; startRound(0); }
+    if (state.allDone) { state.score = 0; state.discovered = new Set(); state.bestCombo = 0; state.maxHeat = 0; state.chains = 0; startRound(0); }
     else if (state.roundWon) nextRound();
     else startRound(state.roundIndex);
   };
@@ -330,14 +406,18 @@ function demoState(shot) {
     startRound(0);
     clearInterval(state.timer);
     state.secondsLeft = 84;
-    state.score = 340;
-    state.combo = 2;
-    state.bestCombo = 2;
-    state.selected = ['STAR', 'FISH'];
-    state.forged = ['SUNFLOWER', 'RAINBOW', 'BUTTERFLY'];
-    state.discovered = new Set(['SUNFLOWER', 'RAINBOW', 'BUTTERFLY']);
-    state.tray = ['MOON', 'LIGHT', 'SEA', 'SHELL', 'STAR', 'FISH', 'SUNFLOWER', 'RAINBOW'];
+    state.score = 740;
+    state.combo = 3;
+    state.bestCombo = 3;
+    state.heat = 88;
+    state.maxHeat = 95;
+    state.chains = 1;
+    state.selected = ['RAINBOW', 'WEED'];
+    state.forged = ['SUNFLOWER', 'RAINBOW', 'BUTTERFLY', 'BUTTERFLYFISH', 'SUNLIGHT'];
+    state.discovered = new Set(state.forged);
+    state.tray = ['MOON', 'LIGHT', 'SEA', 'SHELL', 'STAR', 'FISH', 'RAINBOW', 'WEED', 'SUNFLOWER', 'BUTTERFLYFISH'];
     state.log = [
+      'BUTTERFLY + FISH = BUTTERFLYFISH  +350 pts  ⛓ CHAIN!',
       'BUTTER + FLY = BUTTERFLY  +200 pts',
       'RAIN + BOW = RAINBOW  +100 pts  ★ MASTER WORD!',
       'SUN + FLOWER = SUNFLOWER  +100 pts  ★ MASTER WORD!',
@@ -345,16 +425,20 @@ function demoState(shot) {
     ];
   } else if (shot === 'atlas') {
     state.screen = 'atlas';
-    state.discovered = new Set(['SUNFLOWER', 'RAINBOW', 'BUTTERFLY', 'STARFISH', 'BOOKWORM', 'KEYBOARD']);
+    state.discovered = new Set(['SUNFLOWER', 'RAINBOW', 'BUTTERFLY', 'BUTTERFLYFISH', 'STARFISH', 'BOOKWORM', 'KEYBOARD', 'SUNBURN', 'SUNBURNPROOF']);
     state.forged = ['SUNFLOWER', 'RAINBOW', 'BUTTERFLY'];
-    state.score = 640;
+    state.score = 1240;
+    state.heat = 40;
   } else if (shot === 'end') {
     state.screen = 'end';
     state.roundWon = true;
-    state.score = 1240;
-    state.bestCombo = 3;
+    state.score = 2840;
+    state.bestCombo = 4;
+    state.heat = 95;
+    state.maxHeat = 100;
+    state.chains = 2;
     state.forged = ['SUNFLOWER', 'RAINBOW', 'BUTTERFLY', 'SEASHELL', 'MOONLIGHT'];
-    state.discovered = new Set(state.forged);
+    state.discovered = new Set([...state.forged, 'STARFISH', 'SUNLIGHT', 'BUTTERFLYFISH', 'SUNBURN', 'RAINBOWWEED']);
   }
   render();
 }
