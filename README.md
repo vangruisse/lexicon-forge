@@ -12,7 +12,8 @@ Entry for the make.fun bounty [Build a Word Game People Want to Play](https://ma
 
 Drag (or click) two word-tiles into the Forge. If they fuse into a real compound word — SUN + FLOWER = SUNFLOWER, FIRE + FLY = FIREFLY, BOOK + WORM = BOOKWORM — you score, and the new word becomes a tile you can forge again. Chain fusions to forge all 5 Master Words of each round before the 2:00 timer runs out.
 
-- **3 rounds**: Nature, Home & Town, Sky & Space — 23 compound words to discover.
+- **3 rounds**: Nature, Home & Town, Sky & Space — 72 compound words to discover, including 4 chains (a forged word fused again: BUTTERFLYFISH, SUNBURNPROOF, RAINBOWWEED, LIGHTHOUSEMAN).
+- **Heat**: every valid fusion stokes the forge (+25 heat, chains +35). At 90+ heat the forge is OVERHEATED — the next fusion scores double, but a wrong fusion while overheated costs −20 s.
 - **Combo**: valid fusions in a row multiply points (×2, ×3…). A wrong fusion cools the forge: −10 seconds.
 - **Atlas**: a recipe catalogue of every fusion, discovered ones in gold.
 - **Controls**: mouse (click tiles / drag into the Forge) or keyboard (1–9 select, Enter fuses, H hint, A atlas, R restart).
